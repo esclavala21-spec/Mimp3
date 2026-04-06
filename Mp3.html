@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MotorMusic: Eficiencia Total</title>
+    <style>
+        :root { --primary: #ff4081; --accent: #00e5ff; --bg: #0a0a0a; }
+        body { 
+            margin: 0; font-family: 'Segoe UI', sans-serif; background: var(--bg); 
+            background-size: cover; background-position: center; background-attachment: fixed;
+            color: white; display: flex; justify-content: center; align-items: center; min-height: 100vh; 
+        }
+        .player-card {
+            background: rgba(15, 15, 15, 0.9); backdrop-filter: blur(15px);
+            padding: 25px; border-radius: 30px; width: 350px;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.8); border: 1px solid rgba(255,255,255,0.1); text-align: center;
+        }
+        #mascotGif { max-height: 100px; border-radius: 15px; margin-bottom: 10px; display: none; }
+        .track-title { 
+            font-size: 1.1rem; color: var(--accent); font-weight: bold; 
+            margin-bottom: 20px; height: 1.4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; 
+        }
+        .controls { display: flex; justify-content: center; gap: 15px; align-items: center; margin-bottom: 20px; }
+        .play-btn { background: var(--primary); width: 60px; height: 60px; border-radius: 50%; border: none; color: white; font-size: 1.6rem; cursor: pointer; }
+        .sub-btn { background: none; border: none; color: white; font-size: 1.3rem; cursor: pointer; opacity: 0.8; }
+        .playlist { 
+            height: 180px; overflow-y: auto; background: rgba(255,255,255,0.03); 
+            border-radius: 15px; padding: 10px; margin-bottom: 15px; text-align: left;
+        }
+        .song-item { 
+            display: flex; justify-content: space-between; padding: 8px 12px; font-size: 0.8rem; 
+            border-radius: 8px; cursor: pointer; margin-bottom: 4px; transition: 0.2s;
+        }
+        .song-item:hover { background: rgba(255,255,255,0.08); }
+        .song-item.active { background: rgba(0, 229, 255, 0.15); color: var(--accent); font-weight: bold; }
+        .footer-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .tool-btn { 
+            background: rgba(255,255,255,0.1); border: none; color: white; 
+            padding: 10px; border-radius: 12px; font-size: 0.7rem; font-weight: bold; cursor: pointer;
+        }
+        .folder-main { background: var(--accent); color: black; grid-column: span 2; }
+        #btnResume { background: #00e676; color: black; grid-column: span 2; display: none; animation: pulse 2s infinite; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.7; } 100% { opacity: 1; } }
+        input[type="file"] { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="player-card">
+    <img id="mascotGif" src="" alt="Mascota">
+    <div class="track-title" id="displayTitle">MotorMusic 📂</div>
+    <audio id="audioMain"></audio>
+
+    <div class="controls">
+        <button class="sub-btn" id="favBtn" onclick="toggleFavCurrent()">🤍</button>
+        <button class="sub-btn" onclick="skip(-1)">⏮</button>
+        <button class="play-btn" id="btnPlay" onclick="toggle()">▶</button>
+        <button class="sub-btn" onclick="skip(1)">⏭</button>
+    </div>
+
+    <div class="playlist" id="uiList"></div>
+
+    <div class="footer-tools">
+        <button class="tool-btn folder-main" id="btnLink" onclick="selectFolder()">🔗 VINCULAR CARPETA</button>
+        <button class="tool-btn" id="btnResume" onclick="requestSavedPermission()">🟢 REANUDAR SESIÓN</button>
+        <label class="tool-btn">🖼️ FONDO<input type="file" accept="image/*" onchange="updateVisual(event, 'bg')"></label>
+        <label class="tool-btn">👾 GIF<input type="file" accept="image/gif" onchange="updateVisual(event, 'gif')"></label>
+    </div>
+    <div id="status" style="font-size: 0.6rem; opacity: 0.4; margin-top: 10px;"></div>
+</div>
+
+<script>
+    let songHandles = [];
+    let favorites = new Set();
+    let currentIndex = -1;
+    let currentPlayingName = "";
+    let db;
+
+    const audio = document.getElementById('audioMain');
+    const uiList = document.getElementById('uiList');
+    const displayTitle = document.getElementById('displayTitle');
+    const btnPlay = document.getElementById('btnPlay');
+    const mascotImg = document.getElementById('mascotGif');
+    const btnResume = document.getElementById('btnResume');
+    const btnLink = document.getElementById('btnLink');
+
+    // Inicializar Base de Datos (IndexedDB)
+    const req = indexedDB.open("MotorMusicDB", 1);
+    req.onupgradeneeded = (e) => {
+        const d = e.target.result;
+        d.createObjectStore("settings");
+        d.createObjectStore("favs");
+    };
+
+    req.onsuccess = (e) => {
+        db = e.target.result;
+        loadVisuals();
+        checkSavedFolder();
+    };
+
+    // Lógica de archivos (Sin clonar, solo lectura)
+    async function selectFolder() {
+        try {
+            const handle = await window.showDirectoryPicker();
+            await db.transaction("settings", "readwrite").objectStore("settings").put(handle, "folderHandle");
+            processFolder(handle);
+        } catch (err) { console.log("Cancelado"); }
+    }
+
+    async function checkSavedFolder() {
+        const tx = db.transaction(["settings", "favs"], "readonly");
+        const getHandle = tx.objectStore("settings").get("folderHandle");
+        const getFavs = tx.objectStore("favs").getAllKeys();
+
+        getFavs.onsuccess = () => { favorites = new Set(getFavs.result); };
+        getHandle.onsuccess = async () => {
+            const handle = getHandle.result;
+            if (handle) {
+                // El navegador bloquea el acceso automático por seguridad al reiniciar.
+                // Verificamos si ya tenemos el permiso concedido.
+                if (await handle.queryPermission() === 'granted') {
+                    processFolder(handle);
+                } else {
+                    // Si no hay permiso, mostramos el botón de Reanudar
+                    btnLink.style.display = "none";
+                    btnResume.style.display = "block";
+                    document.getElementById('status').textContent = "Carpeta guardada. Haz clic en Reanudar.";
+                }
+            }
+        };
+    }
+
+    async function requestSavedPermission() {
+        const handle = await db.transaction("settings", "readonly").objectStore("settings").get("folderHandle");
+        handle.onsuccess = async () => {
+            const h = handle.result;
+            if (await h.requestPermission() === 'granted') {
+                btnResume.style.display = "none";
+                btnLink.style.display = "block";
+                processFolder(h);
+            }
+        };
+    }
+
+    async function processFolder(dirHandle) {
+        songHandles = [];
+        for await (const entry of dirHandle.values()) {
+            if (entry.kind === 'file' && entry.name.match(/\.(mp3|wav|ogg|m4a)$/i)) {
+                songHandles.push(entry);
+            }
+        }
+        sortAndRender();
+        document.getElementById('status').textContent = "Conectado a: " + dirHandle.name;
+    }
+
+    function sortAndRender() {
+        songHandles.sort((a, b) => {
+            const aFav = favorites.has(a.name) ? 0 : 1;
+            const bFav = favorites.has(b.name) ? 0 : 1;
+            return aFav - bFav || a.name.localeCompare(b.name);
+        });
+        if (currentPlayingName) currentIndex = songHandles.findIndex(h => h.name === currentPlayingName);
+        renderList();
+    }
+
+    function renderList() {
+        uiList.innerHTML = '';
+        songHandles.forEach((h, i) => {
+            const div = document.createElement('div');
+            div.className = `song-item ${i === currentIndex ? 'active' : ''}`;
+            div.innerHTML = `<span>${h.name}</span> <span>${favorites.has(h.name) ? "❤️" : ""}</span>`;
+            div.onclick = () => playSong(i);
+            uiList.appendChild(div);
+        });
+    }
+
+    async function playSong(i) {
+        currentIndex = i;
+        currentPlayingName = songHandles[i].name;
+        const file = await songHandles[i].getFile();
+        if (audio.src) URL.revokeObjectURL(audio.src); // Libera memoria RAM al cambiar canción
+        audio.src = URL.createObjectURL(file);
+        audio.play();
+        displayTitle.textContent = currentPlayingName.split('.')[0];
+        btnPlay.textContent = '⏸';
+        updateFavIcon();
+        renderList();
+    }
+
+    // Funciones de Control
+    function toggle() {
+        if (currentIndex === -1 && songHandles.length > 0) return playSong(0);
+        audio.paused ? (audio.play(), btnPlay.textContent='⏸') : (audio.pause(), btnPlay.textContent='▶');
+    }
+
+    function skip(dir) {
+        if (!songHandles.length) return;
+        playSong((currentIndex + dir + songHandles.length) % songHandles.length);
+    }
+
+    function toggleFavCurrent() {
+        if (currentIndex === -1) return;
+        const name = songHandles[currentIndex].name;
+        const tx = db.transaction("favs", "readwrite");
+        if (favorites.has(name)) {
+            favorites.delete(name);
+            tx.objectStore("favs").delete(name);
+        } else {
+            favorites.add(name);
+            tx.objectStore("favs").put(true, name);
+        }
+        updateFavIcon();
+        sortAndRender();
+    }
+
+    function updateFavIcon() {
+        document.getElementById('favBtn').textContent = (currentIndex !== -1 && favorites.has(songHandles[currentIndex].name)) ? "❤️" : "🤍";
+    }
+
+    // Estética
+    function updateVisual(e, type) {
+        const file = e.target.files[0];
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            const data = ev.target.result;
+            if (type === 'bg') {
+                document.body.style.backgroundImage = `url(${data})`;
+                db.transaction("settings", "readwrite").objectStore("settings").put(data, "bg");
+            } else {
+                mascotImg.src = data; mascotImg.style.display = "inline-block";
+                db.transaction("settings", "readwrite").objectStore("settings").put(data, "gif");
+            }
+        };
+        reader.readAsDataURL(file);
+    }
+
+    function loadVisuals() {
+        const os = db.transaction("settings", "readonly").objectStore("settings");
+        os.get("bg").onsuccess = (e) => { if(e.target.result) document.body.style.backgroundImage = `url(${e.target.result})`; };
+        os.get("gif").onsuccess = (e) => { if(e.target.result) { mascotImg.src = e.target.result; mascotImg.style.display = "inline-block"; } };
+    }
+
+    audio.onended = () => skip(1);
+</script>
+</body>
+</html>
